@@ -1584,6 +1584,7 @@ describe('supports http with nodejs', () => {
     const originalNOProxy = process.env.NO_PROXY;
 
     let proxyUseCount = 0;
+    let redirectedProxyAuth;
 
     const server = await startHTTPServer(
       (req, res) => {
@@ -1599,6 +1600,7 @@ describe('supports http with nodejs', () => {
         const parsed = new URL(request.url, 'http://localhost');
 
         if (parsed.pathname === '/redirected') {
+          redirectedProxyAuth = request.headers['proxy-authorization'];
           response.statusCode = 200;
           response.end();
           return;
@@ -1630,7 +1632,7 @@ describe('supports http with nodejs', () => {
       { port: PROXY_PORT }
     );
 
-    const proxyUrl = `http://localhost:${proxy.address().port}`;
+    const proxyUrl = `http://user:pass@localhost:${proxy.address().port}`;
     process.env.http_proxy = proxyUrl;
     process.env.HTTP_PROXY = proxyUrl;
     process.env.no_proxy = `localhost:${proxy.address().port}`;
@@ -1640,6 +1642,7 @@ describe('supports http with nodejs', () => {
       const response = await axios.get(`http://localhost:${server.address().port}/`);
       assert.equal(response.status, 200);
       assert.equal(proxyUseCount, 1);
+      assert.equal(redirectedProxyAuth, undefined);
     } finally {
       await stopHTTPServer(server);
       await stopHTTPServer(proxy);
