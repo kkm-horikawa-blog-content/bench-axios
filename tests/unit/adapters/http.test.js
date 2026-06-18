@@ -367,6 +367,120 @@ describe('supports http with nodejs', () => {
     }
   });
 
+  it('should not allow beforeRedirect to re-add sensitive headers stripped from cross-origin redirects', async () => {
+    let redirectedHeaders;
+
+    const redirectedServer = await startHTTPServer(
+      (req, res) => {
+        redirectedHeaders = req.headers;
+        res.end('ok');
+      },
+      { port: 0 }
+    );
+
+    const server = await startHTTPServer(
+      (req, res) => {
+        res.setHeader('Location', `http://localhost:${redirectedServer.address().port}/foo`);
+        res.statusCode = 302;
+        res.end();
+      },
+      { port: 0 }
+    );
+
+    try {
+      await axios.get(`http://localhost:${server.address().port}/one`, {
+        proxy: false,
+        maxRedirects: 1,
+        headers: {
+          Authorization: 'Bearer original',
+          Cookie: 'sid=original',
+        },
+        beforeRedirect: (options) => {
+          options.headers.Authorization = 'Bearer reinjected';
+          options.headers.Cookie = 'sid=reinjected';
+          options.headers['Proxy-Authorization'] = 'Basic reinjected';
+          options.auth = 'user:pass';
+        },
+      });
+
+      assert.strictEqual(redirectedHeaders.authorization, undefined);
+      assert.strictEqual(redirectedHeaders.cookie, undefined);
+      assert.strictEqual(redirectedHeaders['proxy-authorization'], undefined);
+    } finally {
+      await stopHTTPServer(server);
+      await stopHTTPServer(redirectedServer);
+    }
+  });
+
+  it('should keep proxy authorization when a redirected request still uses the proxy', async () => {
+    const proxyAuthorizations = [];
+
+    const redirectedServer = await startHTTPServer(
+      (req, res) => {
+        res.end('ok');
+      },
+      { port: 0 }
+    );
+
+    const server = await startHTTPServer(
+      (req, res) => {
+        res.setHeader('Location', `http://localhost:${redirectedServer.address().port}/foo`);
+        res.statusCode = 302;
+        res.end();
+      },
+      { port: 0 }
+    );
+
+    const proxy = await startHTTPServer(
+      (request, response) => {
+        proxyAuthorizations.push(request.headers['proxy-authorization']);
+
+        const targetUrl = new URL(request.url);
+        const proxyRequest = http.get(
+          {
+            host: targetUrl.hostname,
+            port: targetUrl.port,
+            path: `${targetUrl.pathname}${targetUrl.search}`,
+          },
+          (res) => {
+            response.writeHead(res.statusCode, res.headers);
+            stream.pipeline(res, response, () => {});
+          }
+        );
+
+        proxyRequest.on('error', () => {
+          response.statusCode = 502;
+          response.end();
+        });
+      },
+      { port: 0 }
+    );
+
+    try {
+      await axios.get(`http://localhost:${server.address().port}/one`, {
+        maxRedirects: 1,
+        proxy: {
+          host: 'localhost',
+          port: proxy.address().port,
+          auth: {
+            username: 'user',
+            password: 'pass',
+          },
+        },
+        beforeRedirect: () => {},
+      });
+
+      assert.deepStrictEqual(proxyAuthorizations, [
+        'Basic ' + Buffer.from('user:pass', 'utf8').toString('base64'),
+        'Basic ' + Buffer.from('user:pass', 'utf8').toString('base64'),
+      ]);
+    } finally {
+      await stopHTTPServer(server);
+      await stopHTTPServer(redirectedServer);
+      await stopHTTPServer(proxy);
+    }
+  });
+
   it('should support beforeRedirect and proxy with redirect', async () => {
     let requestCount = 0;
     let proxyUseCount = 0;
